@@ -120,12 +120,9 @@ class Tracker:
         self.reid_distance_threshold = reid_distance_threshold
         self.abs_to_rel = None
 
-    def update(
-        self,
-        detections: Optional[List["Detection"]] = None,
-        period: int = 1,
-        coord_transformations: Optional[CoordinatesTransformation] = None,
-    ) -> List["TrackedObject"]:
+    def update(self, detections: Optional[List['Detection']]=None, period: int=
+        1, coord_transformations: Optional[CoordinatesTransformation]=None) ->List[
+        'TrackedObject']:
         """
         Process detections found in each frame.
 
@@ -155,93 +152,73 @@ class Tracker:
         List[TrackedObject]
             The list of active tracked objects.
         """
-        if coord_transformations is not None:
-            for det in detections:
-                det.absolute_points = coord_transformations.rel_to_abs(
-                    det.absolute_points
-                )
-            self.abs_to_rel = coord_transformations.abs_to_rel
         self.period = period
-
-        # Remove stale trackers and make candidate object real if the hit counter is positive
-        alive_objects = []
-        dead_objects = []
-        if self.reid_hit_counter_max is None:
-            self.tracked_objects = [
-                o for o in self.tracked_objects if o.hit_counter_is_positive
-            ]
-            alive_objects = self.tracked_objects
+    
+        # Handle coordinate transformations
+        if coord_transformations is not None:
+            self.abs_to_rel = coord_transformations.abs_to_rel
+            if detections is not None:
+                for detection in detections:
+                    detection.absolute_points = coord_transformations.rel_to_abs(detection.points)
         else:
-            tracked_objects = []
-            for o in self.tracked_objects:
-                if o.reid_hit_counter_is_positive:
-                    tracked_objects.append(o)
-                    if o.hit_counter_is_positive:
-                        alive_objects.append(o)
-                    else:
-                        dead_objects.append(o)
-            self.tracked_objects = tracked_objects
-
-        # Update tracker
+            self.abs_to_rel = None
+            if detections is not None:
+                for detection in detections:
+                    detection.absolute_points = detection.points.copy()
+    
+        # Advance all tracked objects by one time step
         for obj in self.tracked_objects:
             obj.tracker_step()
-            obj.abs_to_rel = self.abs_to_rel
-
-        # Update initialized tracked objects with detections
-        (
-            unmatched_detections,
-            _,
-            unmatched_init_trackers,
-        ) = self._update_objects_in_place(
+    
+        # Match detections with existing tracked objects
+        unmatched_detections, matched_objects, unmatched_objects = self._update_objects_in_place(
             self.distance_function,
             self.distance_threshold,
-            [o for o in alive_objects if not o.is_initializing],
-            detections,
+            self.tracked_objects,
+            detections
         )
-
-        # Update not yet initialized tracked objects with yet unmatched detections
-        (
-            unmatched_detections,
-            matched_not_init_trackers,
-            _,
-        ) = self._update_objects_in_place(
-            self.distance_function,
-            self.distance_threshold,
-            [o for o in alive_objects if o.is_initializing],
-            unmatched_detections,
-        )
-
-        if self.reid_distance_function is not None:
-            # Match unmatched initialized tracked objects with not yet initialized tracked objects
-            _, _, _ = self._update_objects_in_place(
-                self.reid_distance_function,
-                self.reid_distance_threshold,
-                unmatched_init_trackers + dead_objects,
-                matched_not_init_trackers,
-            )
-
-        # Create new tracked objects from remaining unmatched detections
-        for detection in unmatched_detections:
-            self.tracked_objects.append(
-                TrackedObject(
-                    detection,
-                    self.hit_counter_max,
-                    self.initialization_delay,
-                    self.pointwise_hit_counter_max,
-                    self.detection_threshold,
-                    self.period,
-                    self.filter_factory,
-                    self.past_detections_length,
-                    self.reid_hit_counter_max,
-                    self.abs_to_rel,
+    
+        # Create new tracked objects for unmatched detections
+        if unmatched_detections is not None:
+            for detection in unmatched_detections:
+                self.tracked_objects.append(
+                    TrackedObject(
+                        detection,
+                        self.hit_counter_max,
+                        self.initialization_delay,
+                        self.pointwise_hit_counter_max,
+                        self.detection_threshold,
+                        period,
+                        self.filter_factory,
+                        self.past_detections_length,
+                        self.reid_hit_counter_max,
+                        self.abs_to_rel,
+                    )
                 )
-            )
-
-        return [
-            o
-            for o in self.tracked_objects
-            if not o.is_initializing and o.hit_counter_is_positive
+    
+        # Handle ReID matching if enabled
+        if self.reid_distance_function is not None:
+            # Get initializing objects
+            initializing_objects = [obj for obj in self.tracked_objects if obj.is_initializing]
+            # Get unmatched non-initializing objects
+            non_initializing_unmatched = [obj for obj in unmatched_objects if not obj.is_initializing]
+        
+            if initializing_objects and non_initializing_unmatched:
+                unmatched_init_objects, _, _ = self._update_objects_in_place(
+                    self.reid_distance_function,
+                    self.reid_distance_threshold,
+                    non_initializing_unmatched,
+                    initializing_objects
+                )
+    
+        # Remove dead objects
+        self.tracked_objects = [
+            obj for obj in self.tracked_objects 
+            if obj.hit_counter_is_positive and obj.reid_hit_counter_is_positive
         ]
+    
+        # Return only alive and initialized tracked objects
+        return [obj for obj in self.tracked_objects if not obj.is_initializing]
 
     def _get_distances(
         self,
