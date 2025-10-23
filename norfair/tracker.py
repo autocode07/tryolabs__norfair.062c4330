@@ -256,7 +256,7 @@ class Tracker:
             for o, obj in enumerate(objects):
                 if candidate.label != obj.label:
                     distance_matrix[c, o] = distance_threshold + 1
-                    if (candidate.label is None) or (obj.label is None):
+                    if (obj.label is None) or (candidate.label is None):
                         print("\nThere are detections with and without label!")
                     continue
                 distance = distance_function(candidate, obj)
